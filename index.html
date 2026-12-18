@@ -16640,15 +16640,24 @@ window.XL = window.XL || {};
   XL.openExercise = function (lessonId) {
     L = XL.lesson(lessonId); S = XL.S;
     if (!L) { alert('Bài này chưa có dữ liệu.'); return; }
+    var resumed = false;
     if (S.lessonId !== lessonId) {
-      S.lessonId = lessonId; S.answers = {}; S.flags = {}; S.elapsed = 0; S.startedAt = Date.now(); view = { tab: 0, idx: 0 }; S.view = view;
-    } else { view = S.view || { tab: 0, idx: 0 }; view.idx = 0; }
+      XL.draftStash(); /* giữ lại tiến độ bài đang rời đi trước khi chuyển sang bài khác */
+      var d = XL.draftGet(lessonId);
+      S.lessonId = lessonId;
+      if (d) {
+        S.answers = {}; Object.keys(d.answers || {}).forEach(function (id) { if (itemById(id)) S.answers[id] = d.answers[id]; });
+        S.flags = {}; Object.keys(d.flags || {}).forEach(function (id) { if (itemById(id)) S.flags[id] = 1; });
+        S.elapsed = d.elapsed || 0; S.startedAt = d.startedAt || Date.now(); view = d.view || { tab: 0, idx: 0 }; resumed = true;
+      } else { S.answers = {}; S.flags = {}; S.elapsed = 0; S.startedAt = Date.now(); view = { tab: 0, idx: 0 }; }
+      S.view = view;
+    } else { view = S.view || { tab: 0, idx: 0 }; view.idx = 0; resumed = Object.keys(S.answers || {}).some(function (k) { return !XL.isBlank(S.answers[k]); }); }
     save();
     var host = XL.$('#pageEx');
     host.innerHTML =
       '<div class="card"><div class="ex-top"><div class="ttl">第' + XL.zhNum(L.no) + '课《' + esc(L.title) + '》<small>' + esc(L.book) + '</small></div>' +
       '<button class="btn ghost sm" id="btnExit">Lưu &amp; thoát</button><div class="timer" id="timer">00:00</div></div>' +
-      '<div class="progress"><div id="progBar"></div></div><div class="progress-txt" id="progTxt"></div>' +
+      '<div class="progress"><div id="progBar"></div></div><div class="progress-txt" id="progTxt"></div><div id="resumeNote"></div>' +
       '<div class="tabs" id="tabs"></div><div id="audioHost"></div><div class="chips" id="chips"></div>' +
       '<div class="qcard" id="qcard"></div>' +
       '<div class="nav"><button class="btn ghost" id="btnPrev">← Kỹ năng trước</button><span class="sp"></span><button class="btn" id="btnNext">Kỹ năng tiếp theo →</button></div>' +
@@ -16666,7 +16675,34 @@ window.XL = window.XL || {};
     XL.$('#btnSubmit').onclick = askSubmit;
     XL.$('#btnExit').onclick = function () { stopTimer(); S.view = view; save(); XL.goList(); };
     startTimer(); renderAll();
+    showResumeNote(resumed);
   };
+
+  /* Thông báo tự lưu + nhảy tới câu chưa làm đầu tiên khi quay lại bài làm dở */
+  function firstBlank() {
+    for (var i = 0; i < XL.SKILLS.length; i++) {
+      var its = items(XL.SKILLS[i].k);
+      for (var j = 0; j < its.length; j++) if (XL.isBlank(S.answers[its[j].id])) return { tab: i, id: its[j].id };
+    }
+    return null;
+  }
+  function showResumeNote(resumed) {
+    var box = XL.$('#resumeNote'); if (!box) return;
+    var warn = XL.saveOK === false ? '<br><b style="color:var(--red-d)">⚠ Trình duyệt đang chặn lưu (chế độ riêng tư hoặc hết bộ nhớ) — hãy nộp bài trong một lần.</b>' : '';
+    if (!resumed) { box.innerHTML = '<div class="resume">💾 Bài làm được <b>tự động lưu</b> trên máy này sau mỗi câu. Có thể bấm “Lưu &amp; thoát”, hôm sau vào lại sẽ làm tiếp, không phải làm lại từ đầu.' + warn + '</div>'; return; }
+    var done = L.items.filter(function (x) { return !XL.isBlank(S.answers[x.id]); }).length, fb = firstBlank();
+    box.innerHTML = '<div class="resume">✅ <b>Đã khôi phục bài làm dở:</b> ' + done + '/' + L.items.length + ' câu đã lưu' +
+      (fb ? ' — đã chuyển tới câu chưa làm đầu tiên.' : ' — bạn đã làm hết các câu, có thể xem lại rồi nộp bài.') + warn +
+      '<div style="margin-top:8px"><button type="button" class="btn ghost sm" id="btnRestart">Làm lại từ đầu</button></div></div>';
+    XL.$('#btnRestart').onclick = function () { XL.resetDraft(L.id, function () { XL.openExercise(L.id); }); };
+    if (fb) {
+      view.tab = fb.tab; view.idx = 0; S.view = view; save(); renderAll();
+      setTimeout(function () {
+        var q = XL.$('.qb[data-id="' + fb.id + '"]'); if (!q) return;
+        q.scrollIntoView({ behavior: 'smooth', block: 'center' }); q.classList.add('hl'); setTimeout(function () { q.classList.remove('hl'); }, 1800);
+      }, 150);
+    }
+  }
 
   function renderAll() { renderTabs(); renderChips(); renderCard(); renderMeta(); syncAudio(); }
   function renderTabs() {
@@ -16783,6 +16819,7 @@ window.XL = window.XL || {};
       submit: { status: 'pending' }
     };
     var hist = XL.store.get('xl-hsk5-history', []); hist.push(rec); XL.store.set('xl-hsk5-history', hist);
+    XL.draftDrop(L.id); /* nộp xong thì xoá bản nháp */
     S.lessonId = null; S.answers = {}; S.flags = {}; S.elapsed = 0; S.view = null; save();
     XL.sendResult(rec.code, function () { XL.showResult(rec.code); });
     XL.showResult(rec.code);
@@ -17024,7 +17061,38 @@ window.XL = window.XL || {};
   var CFG = window.XL_CONFIG, esc = XL.esc, KEY = 'xl-hsk5-session', TKEY = 'xl-hsk5-teachers-extra';
 
   XL.S = XL.store.get(KEY, null) || { student: null, lessonId: null, answers: {}, flags: {}, elapsed: 0, view: null };
-  XL.saveSession = function () { XL.store.set(KEY, XL.S); };
+  /* ---- Bản nháp (tự lưu) theo từng học viên + từng bài: làm dở bài nào cũng giữ lại, quay lại làm tiếp ---- */
+  var DKEY = 'xl-hsk5-drafts', DKEEP = 120 * 24 * 3600 * 1000;
+  function dKey(st, lessonId) { return XL.nfc(st.name).replace(/\s+/g, ' ').trim().toLowerCase() + '|' + XL.nfc(st.cls).replace(/\s+/g, ' ').trim().toLowerCase() + '#' + lessonId; }
+  function nAnswered(a) { var n = 0; Object.keys(a || {}).forEach(function (k) { if (!XL.isBlank(a[k])) n++; }); return n; }
+  function hasProgress(o) { return !!o && (nAnswered(o.answers) > 0 || Object.keys(o.flags || {}).length > 0); }
+  function prune(all) { var now = Date.now(); Object.keys(all).forEach(function (k) { if (!all[k] || now - (all[k].at || 0) > DKEEP) delete all[k]; }); return all; }
+  /* Ghi bài đang mở trong phiên vào kho bản nháp (hoặc xoá bản nháp nếu chưa có câu nào) */
+  XL.draftStash = function () {
+    var S = XL.S; if (!S || !S.student || !S.lessonId) return true;
+    var all = prune(XL.store.get(DKEY, {})), k = dKey(S.student, S.lessonId);
+    if (hasProgress(S)) all[k] = { answers: S.answers, flags: S.flags || {}, elapsed: S.elapsed || 0, view: S.view || null, startedAt: S.startedAt || Date.now(), at: Date.now() };
+    else delete all[k];
+    return XL.store.set(DKEY, all);
+  };
+  XL.draftGet = function (lessonId) {
+    var S = XL.S; if (!S || !S.student) return null;
+    var d = XL.store.get(DKEY, {})[dKey(S.student, lessonId)];
+    return hasProgress(d) ? d : null;
+  };
+  XL.draftDrop = function (lessonId) {
+    var S = XL.S; if (!S || !S.student) return;
+    var all = XL.store.get(DKEY, {}); delete all[dKey(S.student, lessonId)]; XL.store.set(DKEY, all);
+  };
+  /* Tiến độ của một bài: ưu tiên bài đang mở trong phiên, nếu không thì lấy bản nháp đã lưu */
+  XL.draftInfo = function (lessonId) {
+    var S = XL.S, L = XL.lesson(lessonId); if (!S || !S.student || !L) return null;
+    var src = (S.lessonId === lessonId && hasProgress(S)) ? S : XL.draftGet(lessonId);
+    if (!src) return null;
+    var n = 0; L.items.forEach(function (x) { if (!XL.isBlank(src.answers[x.id])) n++; });
+    return { done: n, total: L.items.length, flags: Object.keys(src.flags || {}).length };
+  };
+  XL.saveSession = function () { var ok = XL.store.set(KEY, XL.S); var ok2 = XL.draftStash(); XL.saveOK = ok && ok2; };
 
   function allTeachers() {
     var seen = {}, out = [];
@@ -17092,14 +17160,15 @@ window.XL = window.XL || {};
     else h += '<div class="lesson-grid">';
     list.forEach(function (l) {
       var has = !!XL.lesson(l.id), my = mine.filter(function (r) { return r.lessonId === l.id; }), last = my[my.length - 1];
-      var prog = XL.S.lessonId === l.id;
+      var dr = has ? XL.draftInfo(l.id) : null, prog = !!dr;
       h += '<div class="lcard" style="' + (has ? '' : 'opacity:.6') + '"><div class="no">第' + l.no + '课 · BÀI ' + l.no + '</div><div class="t">' + esc(l.title) + '</div>';
       if (!has) h += '<div class="m">Chưa có dữ liệu bài này</div><span class="tag">Sắp có</span>';
       else {
         h += '<div class="m">5 kỹ năng · ' + XL.lesson(l.id).items.length + ' câu</div>';
-        if (prog) h += '<span class="tag">Đang làm dở — bấm để tiếp tục</span> ';
+        if (prog) h += '<span class="tag">Đang làm dở · đã lưu ' + dr.done + '/' + dr.total + ' câu — bấm để làm tiếp</span> ';
         if (my.length) h += '<span class="tag ok">Đã nộp ' + my.length + ' lần · gần nhất ' + last.res.tot.correct + '/' + last.res.tot.denom + '</span>';
         h += '<div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" data-open="' + l.id + '">' + (prog ? 'Tiếp tục' : 'Làm bài') + '</button>' +
+          (prog ? '<button class="btn ghost sm" data-reset="' + l.id + '">Làm lại từ đầu</button>' : '') +
           (last ? '<button class="btn ghost sm" data-res="' + last.code + '">Xem kết quả</button>' : '') + '</div>';
       }
       h += '</div>';
@@ -17108,14 +17177,27 @@ window.XL = window.XL || {};
     XL.$('#lessonGrid').innerHTML = h;
     XL.$$('[data-vol]').forEach(function (b) { b.onclick = function () { XL.curVol = b.dataset.vol; XL.goList(); }; });
     XL.$$('[data-open]').forEach(function (b) { b.onclick = function () { XL.openExercise(b.dataset.open); }; });
+    XL.$$('[data-reset]').forEach(function (b) { b.onclick = function () { XL.resetDraft(b.dataset.reset, function () { XL.goList(); }); }; });
     XL.$$('[data-res]').forEach(function (b) { b.onclick = function () { XL.showPage('pageResult'); XL.showResult(b.dataset.res); }; });
     XL.showPage('pageList');
   };
 
+  /* Xoá bản nháp một bài (có xác nhận) để làm lại từ đầu */
+  XL.resetDraft = function (lessonId, done) {
+    XL.modal({ title: 'Làm lại từ đầu?', html: '<p>Toàn bộ đáp án đã lưu của bài này sẽ bị xoá và không khôi phục được. Các bài đã nộp trước đó vẫn được giữ.</p>', actions: [
+      { label: 'Huỷ', cls: 'ghost' },
+      { label: 'Xoá và làm lại', cb: function () {
+        var S = XL.S; XL.draftDrop(lessonId);
+        if (S.lessonId === lessonId) { S.lessonId = null; S.answers = {}; S.flags = {}; S.elapsed = 0; S.view = null; }
+        XL.saveSession(); done && done();
+      } }] });
+  };
+
   XL.logout = function () {
-    var prog = !!XL.S.lessonId;
-    XL.modal({ title: 'Kết thúc phiên?', html: '<p>Thông tin học viên sẽ được xoá khỏi máy này để người khác đăng nhập.' + (prog ? ' <b>Bài đang làm dở sẽ bị xoá.</b>' : '') + ' Lịch sử bài đã nộp vẫn được giữ.</p>', actions: [
-      { label: 'Huỷ', cls: 'ghost' }, { label: 'Kết thúc phiên', cb: function () { XL.S = { student: null, lessonId: null, answers: {}, flags: {}, elapsed: 0, view: null }; XL.saveSession(); XL.headUser(); XL.showPage('pageGate'); } }] });
+    XL.draftStash();
+    var n = 0; (window.XL_INDEX || []).forEach(function (l) { if (XL.draftInfo(l.id)) n++; });
+    XL.modal({ title: 'Kết thúc phiên?', html: '<p>Thông tin học viên sẽ được xoá khỏi máy này để người khác đăng nhập.' + (n ? ' <b>' + n + ' bài đang làm dở vẫn được lưu</b> — lần sau nhập đúng họ tên và lớp này để làm tiếp.' : '') + ' Lịch sử bài đã nộp vẫn được giữ.</p>', actions: [
+      { label: 'Huỷ', cls: 'ghost' }, { label: 'Kết thúc phiên', cb: function () { XL.draftStash(); XL.S = { student: null, lessonId: null, answers: {}, flags: {}, elapsed: 0, view: null }; XL.saveSession(); XL.headUser(); XL.showPage('pageGate'); } }] });
   };
 })(window.XL);
 
@@ -17129,6 +17211,9 @@ window.XL = window.XL || {};
   XL.initGate();
   XL.$('#btnLogout').onclick = XL.logout;
   window.addEventListener('beforeunload', function () { XL.saveSession(); });
+  /* Điện thoại hay đóng tab/chuyển app mà không kích hoạt beforeunload → lưu thêm khi ẩn trang */
+  window.addEventListener('pagehide', function () { XL.saveSession(); });
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') XL.saveSession(); });
   var S = XL.S;
   if (S.student) {
     XL.headUser();
